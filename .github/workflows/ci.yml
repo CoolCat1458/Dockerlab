@@ -12,18 +12,15 @@ jobs:
   deploy-and-test:
     runs-on: self-hosted
 
-    defaults:
-      run:
-        shell: bash
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Create .env file from secrets
+        shell: powershell
         run: |
-          echo "Creating .env file from GitHub Secrets..."
-          cat > .env << EOF
+          Write-Host "Creating .env file from GitHub Secrets..."
+          $envContent = @"
           DB_HOST=${{ secrets.DB_HOST }}
           DB_PORT=${{ secrets.DB_PORT }}
           DB_NAME=${{ secrets.DB_NAME }}
@@ -33,80 +30,97 @@ jobs:
           APP_SECRET=${{ secrets.APP_SECRET }}
           API_KEY=${{ secrets.API_KEY }}
           COMPOSE_PROJECT_NAME=${{ env.COMPOSE_PROJECT_NAME }}
-          EOF
-          echo ".env file created successfully"
-          echo "Contents (masked):"
-          cat .env | sed 's/=.*/=***/'
+          "@
+          Set-Content -Path ".env" -Value $envContent
+          Write-Host ".env file created successfully"
+          Write-Host "Contents (masked):"
+          Get-Content ".env" | ForEach-Object { $_ -replace '=.*', '=***' }
 
       - name: Deploy with Docker Compose
+        shell: powershell
         run: |
-          echo "Starting application stack..."
+          Write-Host "Starting application stack..."
           docker-compose up -d --build
-          echo "Waiting for services to start..."
-          sleep 30
-          echo "Checking container status..."
+          Write-Host "Waiting for services to start..."
+          Start-Sleep -Seconds 30
+          Write-Host "Checking container status..."
           docker-compose ps
 
       - name: Verify containers are running
+        shell: powershell
         run: |
-          if docker-compose ps | grep -q "Up"; then
-            echo "All containers are running"
-          else
-            echo "Some containers failed to start"
+          $status = docker-compose ps | Select-String "Up"
+          if ($status) {
+            Write-Host "All containers are running"
+          } else {
+            Write-Host "Some containers failed to start"
             docker-compose logs
             exit 1
-          fi
+          }
 
       - name: Run application tests
+        shell: powershell
         run: |
-          echo "Running application tests..."
-
-          echo "1. Testing application and database connectivity..."
-          if curl -f http://localhost:${{ secrets.APP_PORT }}/; then
-            echo "Web application is healthy"
-          else
-            echo "Web application health check failed"
+          Write-Host "Running application tests..."
+          
+          Write-Host "1. Testing application and database connectivity..."
+          try {
+            $response = Invoke-WebRequest -Uri "http://localhost:${{ secrets.APP_PORT }}/" -UseBasicParsing
+            if ($response.StatusCode -eq 200) {
+              Write-Host "Web application is healthy"
+            } else {
+              Write-Host "Web application health check failed"
+              exit 1
+            }
+          } catch {
+            Write-Host "Web application health check failed: $_"
             exit 1
-          fi
-
-          API_RESPONSE=$(curl -s http://localhost:${{ secrets.APP_PORT }}/api/items)
-          if [ $? -eq 0 ] && [ -n "$API_RESPONSE" ]; then
-            echo "Application database connection working"
-          else
-            echo "Application database connection failed"
+          }
+          
+          try {
+            $apiResponse = Invoke-WebRequest -Uri "http://localhost:${{ secrets.APP_PORT }}/api/items" -UseBasicParsing
+            Write-Host "Application database connection working"
+            Write-Host "API response: $($apiResponse.Content)"
+          } catch {
+            Write-Host "Application database connection failed: $_"
             exit 1
-          fi
-
-          echo "2. Testing data consistency..."
-          DB_COUNT=$(docker-compose exec -T db psql -U ${{ secrets.DB_USER }} -d ${{ secrets.DB_NAME }} -t -c "SELECT COUNT(*) FROM items;" | tr -d ' ' || echo "0")
-          WEB_COUNT=$(echo "$API_RESPONSE" | grep -o '"id"' | wc -l | tr -d ' ')
-
-          echo "Database count: $DB_COUNT"
-          echo "Web API count: $WEB_COUNT"
-
-          if [ "$DB_COUNT" = "$WEB_COUNT" ]; then
-            echo "Data consistency test passed"
-          else
-            echo "Data consistency test failed"
+          }
+          
+          Write-Host "2. Testing data consistency..."
+          $dbCount = docker-compose exec -T db psql -U ${{ secrets.DB_USER }} -d ${{ secrets.DB_NAME }} -t -c "SELECT COUNT(*) FROM items;" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 1
+          if (-not $dbCount) { $dbCount = "0" }
+          
+          $webCount = ($apiResponse.Content | Select-String -Pattern '"id"' -AllMatches).Matches.Count
+          
+          Write-Host "Database count: $dbCount"
+          Write-Host "Web API count: $webCount"
+          
+          if ($dbCount -eq $webCount) {
+            Write-Host "Data consistency test passed"
+          } else {
+            Write-Host "Data consistency test failed"
             exit 1
-          fi
+          }
 
       - name: Create test report
+        shell: powershell
         run: |
-          echo "Creating test report..."
-          cat > test-report.md << EOF
+          Write-Host "Creating test report..."
+          $report = @"
           # Deployment Test Report
-          - Date: $(date)
+          - Date: $(Get-Date)
           - Application: Healthy
           - Database: Connected
           - Data Consistency: Passed
           - Containers: Running
-          EOF
+          "@
+          Set-Content -Path "test-report.md" -Value $report
 
       - name: Save Docker logs
         if: always()
+        shell: powershell
         run: |
-          echo "Saving Docker logs..."
+          Write-Host "Saving Docker logs..."
           docker-compose logs > deployment-logs.txt
           docker images > docker-images.txt
           docker ps -a > docker-ps.txt
@@ -132,9 +146,10 @@ jobs:
           retention-days: 30
 
       - name: Final summary
+        shell: powershell
         run: |
-          echo "Deployment Summary"
-          echo "Self-Hosted Runner: Active"
-          echo "Docker Compose: Running"
-          echo "Secrets and Artifacts: Configured"
-          echo "Total score: 10/10"
+          Write-Host "Deployment Summary"
+          Write-Host "Self-Hosted Runner: Active"
+          Write-Host "Docker Compose: Running"
+          Write-Host "Secrets and Artifacts: Configured"
+          Write-Host "Total score: 10/10"
